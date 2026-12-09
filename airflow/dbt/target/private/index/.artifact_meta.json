@@ -1,0 +1,21 @@
+{
+  "target_dir": "/dbt/target",
+  "fingerprints": {
+    "manifest.json": {
+      "size": 598299,
+      "modified_secs": 1796151861
+    },
+    "run_results.json": {
+      "size": 34499,
+      "modified_secs": 1796151861
+    },
+    "semantic_manifest.json": {
+      "size": 234,
+      "modified_secs": 1796151855
+    }
+  },
+  "write_source": "DirectWrite",
+  "context_dir": null,
+  "context_fingerprints": {},
+  "source_identity": null
+}

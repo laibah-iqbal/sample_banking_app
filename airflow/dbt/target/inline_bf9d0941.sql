@@ -1,0 +1,1 @@
+select after.created_at as raw_ts, cast(after.created_at as timestamp) as as_timestamp, after.date_of_birth as raw_dob, date '1970-01-01' + after.date_of_birth as dob from {{ source('minio_raw', 'users') }}

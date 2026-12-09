@@ -19,7 +19,7 @@ import sqlmodel
 
 # revision identifiers, used by Alembic.
 revision: str = '3e8fc76400cc'
-down_revision: Union[str, Sequence[str], None] = '07d9e6820274'
+down_revision: Union[str, Sequence[str], None] = 'e2af405f8046'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

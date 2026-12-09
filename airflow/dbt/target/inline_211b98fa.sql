@@ -1,0 +1,1 @@
+explain analyze select count(*) from read_parquet('s3://bronze/topics/transactions.public.transactions/event_date=*/*.parquet', hive_partitioning=true, union_by_name=true) where event_date = date '2026-11-26'

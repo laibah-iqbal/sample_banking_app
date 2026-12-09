@@ -1,0 +1,5 @@
+# dbt v2. The PyPI package downloads the prebuilt binary for this platform from
+# dbt's CDN and checks its checksum. Keep in step with your local `dbt --version`;
+# the dbt version also sets the DuckDB version that writes the warehouse file,
+# which streamlit/requirements.txt's duckdb must be at least as new as.
+dbt==2.0.12

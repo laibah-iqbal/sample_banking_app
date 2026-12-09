@@ -1,0 +1,1 @@
+select id || ',' || status as r from "warehouse"."main_silver"."transactions"

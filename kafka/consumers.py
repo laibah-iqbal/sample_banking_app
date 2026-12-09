@@ -1,21 +1,31 @@
 import asyncio
 import json
 import os
+
 import pandas as pd
-from aiokafka import AIOKafkaConsumer
-from sqlmodel import Session
-from ml.train_fraud_model import featurize
 import xgboost as xgb
-from app.database.connection import engine
-from app.utils import helpers
-from app.routers.transactions import redis_client, idempotency_manager
+from aiokafka import AIOKafkaConsumer
+from aiokafka.errors import KafkaConnectionError
+from sqlmodel import Session
+
+from app.core.database.connection import engine
+from app.core.utils import ledger_processing, transaction_helpers
+from app.core.utils.idempotency import idempotency_manager
+from app.core.utils.redis_clients import async_redis
+from kafka import failed_login_attempts
+from ml.train_fraud_model import featurize
 
 # defaults to the host-facing listener for running this locally;
 # override with KAFKA_BOOTSTRAP_SERVERS=kafka:19092 when run inside a container
 BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+# Wait between attempts to reach Kafka at startup: starts at the first value,
+# doubles after each failure, and never exceeds the second.
+START_RETRY_FIRST_DELAY_SECONDS = 1
+START_RETRY_MAX_DELAY_SECONDS = 30
 
 class CustomConsumer:
     def __init__(self, topic: str, group_id: str):
+        self.group_id = group_id
         self.consumer = AIOKafkaConsumer(
         topic,  # Debezium topic format: <topic.prefix>.<schema>.<table>
         bootstrap_servers=BOOTSTRAP_SERVERS,
@@ -23,8 +33,26 @@ class CustomConsumer:
         auto_offset_reset="earliest",          # Read from beginning if new group
         enable_auto_commit=True)
     
+    async def _start(self):
+        """
+        Start the consumer, retrying until Kafka is reachable.
+
+        """
+        delay = START_RETRY_FIRST_DELAY_SECONDS
+        attempt = 1
+        while True:
+            try:
+                await self.consumer.start()
+                return
+            except KafkaConnectionError as exc:
+                print(f"[{self.group_id}] Kafka not reachable at {BOOTSTRAP_SERVERS} "
+                      f"(attempt {attempt}): {exc}. Retrying in {delay}s.")
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, START_RETRY_MAX_DELAY_SECONDS)
+            attempt += 1
+
     async def _consume_messages(self):
-        await self.consumer.start()
+        await self._start()
         try:
             print("Listening for CDC events from PostgreSQL...")
                 
@@ -52,25 +80,35 @@ class FraudDetectionConsumer(CustomConsumer):
         every other consumer sharing this process — for the whole round trip.
         """
         with Session(engine) as session:
-            return helpers.settle_transaction(session, transaction_id, fraud_flag)
+            return ledger_processing.settle_transaction(session, transaction_id, fraud_flag)
     
     async def _process_message(self, msg):
-        enriched = json.loads(msg.value.decode("utf-8"))
-        print("enriched: ",enriched)
-        record = [{"transaction_type": enriched["transaction_type"],
-                  "amount": enriched["amount"],
-                  "login_attempts_last_30min": enriched["login_attempts_last_30min"]}]
-        features = featurize(pd.DataFrame(record))
-        fraud_flag = int(self.model.predict(features)[0])
-        print("result: ", fraud_flag)
+        # Reads Debezium's change events for the transactions table directly.
+        # The worker runs with schemas.enable=true, so every message is
+        # {"schema": ..., "payload": {"before", "after", "op", ...}}.
+        if msg.value is None:
+            return
+        try:
+            payload = json.loads(msg.value.decode("utf-8"))["payload"]
+            if payload["op"] != "c":
+                return
+            txn = payload["after"]
+            transaction_id = txn["id"]
+            failed_logins = await failed_login_attempts.count_failed_logins(
+                async_redis, txn["initiated_by"]
+            )
+            record = [{"transaction_type": txn["txn_type"],
+                       "amount": float(txn["amount"]),
+                       "login_attempts_last_30min": failed_logins}]
+            features = featurize(pd.DataFrame(record))
+            fraud_flag = int(self.model.predict(features)[0])
+        except Exception as exc:
+            # One malformed event shouldn't stop fraud scoring for every
+            # transaction behind it. The transaction stays pending.
+            print(f"SCORING FAILED for message at offset {msg.offset}: {exc!r}")
+            return
+        print(f"scored {transaction_id}: {failed_logins} failed logins in 30 min -> fraud_flag {fraud_flag}")
 
-        transaction_id = enriched["transaction_id"]
-
-        # Settlement lives here rather than in the POST handler. The handler
-        # only waits a couple of seconds before handing the client a
-        # transaction id to poll, so if it has already given up, nothing else
-        # would ever post the ledger — the transaction would sit PENDING
-        # forever and the client would poll forever.
         try:
             settlement = await asyncio.to_thread(
                 self._settle, transaction_id, fraud_flag
@@ -78,17 +116,11 @@ class FraudDetectionConsumer(CustomConsumer):
         except Exception as exc:
             # Swallowed on purpose: one unsettleable transaction shouldn't tear
             # down the consumer and stall every transaction behind it. The row
-            # stays PENDING, so nothing is half-written — but auto-commit means
-            # the offset moves on regardless, so this message will not be
-            # redelivered and that transaction needs operator attention.
+            # stays PENDING.
             print(f"SETTLEMENT FAILED for transaction {transaction_id}: {exc!r}")
             return
 
         if settlement is None:
-            # Already settled, which is the expected case for a repeat. Kafka
-            # delivery is at-least-once and the Flink upsert sink re-emits a
-            # row every time a transaction's login aggregate changes, so the
-            # same id arrives here several times. The first delivery wins.
             print(f"Transaction {transaction_id} already settled; skipping.")
             return
 
@@ -97,7 +129,7 @@ class FraudDetectionConsumer(CustomConsumer):
         # The cached idempotent response is written before the signal, so a
         # client that retries the POST the instant it sees the result gets the
         # settled answer rather than a stale 409 "currently processing".
-        status_code, body = helpers.transaction_response(
+        status_code, body = transaction_helpers.transaction_response(
             settlement.status, settlement.failure_reason, transaction_id=transaction_id
         )
         await idempotency_manager.cache_response(
@@ -107,14 +139,9 @@ class FraudDetectionConsumer(CustomConsumer):
             response_body=body,
         )
 
-        # SET then PUBLISH, both strictly after the commit. A waiting request
-        # re-reads the transaction row when it wakes, so the row must already
-        # be settled before anyone can be woken. The key is the fallback for a
-        # request that starts waiting after the publish has gone out, since
-        # pub/sub has no replay.
         key = f"fraud_result:{transaction_id}"
-        await redis_client.set(key, json.dumps(fraud_flag), ex=300)
-        await redis_client.publish(key, json.dumps(fraud_flag))
+        await async_redis.set(key, json.dumps(fraud_flag), ex=300)
+        await async_redis.publish(key, json.dumps(fraud_flag))
 
 class CDC_Ledger_Consumer(CustomConsumer):
     async def _process_message(self, msg):
@@ -124,69 +151,13 @@ class S3_Sink_Consumer(CustomConsumer):
     async def _process_message(self, msg):
         pass
         
-# async def consume_ledger_cdc():
-#     # 1. Initialize Consumer to read from the Debezium-generated topic
-#     consumer = AIOKafkaConsumer(
-#         "transactions.public.transactions",  # Debezium topic format: <topic.prefix>.<schema>.<table>
-#         bootstrap_servers=BOOTSTRAP_SERVERS,
-#         group_id="analytics_ingestion_group",  # Consumer Group ID
-#         auto_offset_reset="earliest",          # Read from beginning if new group
-#         enable_auto_commit=True
-#     )
 
-#     await consumer.start()
-#     try:
-#         print("Listening for CDC events from PostgreSQL...")
-        
-#         async for msg in consumer:
-#             event = json.loads(msg.value.decode("utf-8"))
-            
-#             # Debezium CDC payload structure
-#             payload = event.get("payload", {})
-#             print(payload)
-            
-#     finally:
-#         await consumer.stop()
-#         print("Stopped consumer.")
-
-
-# async def consume_enriched_transactions():
-#     # Reads the Flink job's output topic (flink/create_enriched_stream.py).
-#     # Unlike consume_ledger_cdc above, this is NOT a Debezium-wrapped payload —
-#     # the Flink sink table writes plain JSON rows ('format' = 'json'), so the
-#     # message body is already {"transaction_id": ..., "user_id": ..., "login_attempts": ...}
-#     # with no "payload" envelope to unwrap.
-    
-#     model = xgb.XGBClassifier()
-#     model.load_model("model.json")
-    
-#     consumer = AIOKafkaConsumer(
-#         "transaction_login_attempts",
-#         bootstrap_servers=BOOTSTRAP_SERVERS,
-#         group_id="fraud_scoring_group",
-#         auto_offset_reset="earliest",
-#         enable_auto_commit=True
-#     )
-
-#     await consumer.start()
-#     try:
-#         print("Listening for enriched transactions from Flink...")
-
-#         async for msg in consumer:
-#             enriched = json.loads(msg.value.decode("utf-8"))
-#             print(enriched)
-#             # TODO: featurize(enriched) + model.predict(...), then write the
-#             # fraud outcome back onto transactions.status
-
-#     finally:
-#         await consumer.stop()
-#         print("Stopped consumer.")
 
 
 async def main():
     model = xgb.XGBClassifier()
     model.load_model("ml/models/fraud_model.json")
-    fraud_consumer = FraudDetectionConsumer("transaction_login_attempts", group_id="fraud_scoring_group", model=model)
+    fraud_consumer = FraudDetectionConsumer("transactions.public.transactions", group_id="fraud_scoring_group", model=model)
     
     ledger_consumer = CDC_Ledger_Consumer("transactions.public.transactions", group_id="analytics_ingestion_group")
     

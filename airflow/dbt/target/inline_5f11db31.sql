@@ -1,0 +1,1 @@
+select '{{ run_started_at }}' as run_started_at, '{{ run_date() }}' as default_run_date, '{{ var("run_date", "none") }}' as var_check

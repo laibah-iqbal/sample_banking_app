@@ -1,0 +1,1 @@
+select account_type, is_internal, count(*) as n, sum(balance) as total_balance from "warehouse"."main_silver"."accounts" group by all order by 1

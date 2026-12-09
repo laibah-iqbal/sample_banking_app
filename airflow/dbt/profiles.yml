@@ -1,0 +1,29 @@
+banking_app:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      # The warehouse file itself is disposable: bronze lives in object storage
+      # and every model here reads it in place, so this holds only view
+      # definitions and whatever silver/gold gets materialized later.
+      # warehouse.duckdb next to the project when dbt runs on the host; the dbt
+      # container sets DUCKDB_PATH to a file on the shared `warehouse` volume
+      path: "{{ env_var('DUCKDB_PATH', 'warehouse.duckdb') }}"
+      schema: main
+      threads: 4
+
+      extensions:
+        - httpfs
+        - json
+        - parquet
+
+      secrets:
+        - type: s3
+          key_id: "{{ env_var('MINIO_ROOT_USER') }}"
+          secret: "{{ env_var('MINIO_ROOT_PASSWORD') }}"
+          # localhost:9000 from the host; the dbt container sets minio:9000,
+          # because localhost inside a container is the container itself
+          endpoint: "{{ env_var('MINIO_ENDPOINT', 'localhost:9000') }}"
+          use_ssl: false
+          url_style: "path"
+          region: "us-east-1"

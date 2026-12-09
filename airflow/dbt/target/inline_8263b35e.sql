@@ -1,0 +1,1 @@
+select event_date, count(distinct filename) as files, count(*) as events from read_parquet('s3://bronze/topics/transactions.public.transactions/event_date=*/*.parquet', hive_partitioning=true, union_by_name=true, filename=true) group by 1 order by 1

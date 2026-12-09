@@ -1,0 +1,1 @@
+explain analyze select * from {{ ref('stg_accounts') }} qualify row_number() over (partition by id order by lsn desc) = 1

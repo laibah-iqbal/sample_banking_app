@@ -1,0 +1,1 @@
+select id || ',' || status as r from {{ ref('transactions') }}

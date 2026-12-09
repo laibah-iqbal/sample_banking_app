@@ -1,0 +1,5 @@
+streamlit
+pandas
+# At least as new as the DuckDB dbt writes the warehouse with (1.5.4 for dbt
+# 2.0.12): a newer DuckDB can read an older file, but not the other way round.
+duckdb>=1.5.4

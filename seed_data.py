@@ -25,8 +25,8 @@ from faker import Faker
 from sqlalchemy import inspect
 from sqlmodel import Session, create_engine, select
 
-from app.database.connection import url_object
-from app.database.schemas import (
+from app.core.database.connection import url_object
+from app.core.database.schemas import (
     Account,
     AccountHolder,
     AccountHoldersRelationship,
@@ -35,9 +35,9 @@ from app.database.schemas import (
     CustomerStatus,
     User,
 )
-from app.utils.helpers import hash_password
+from app.api.routers.authentication import hash_password
 
-# The shared engine in app.database.connection is created with echo=True, which
+# The shared engine in app.core.database.connection is created with echo=True, which
 # turns a seed run into thousands of lines of SQL. Same URL, quiet.
 engine = create_engine(url_object, echo=False)
 

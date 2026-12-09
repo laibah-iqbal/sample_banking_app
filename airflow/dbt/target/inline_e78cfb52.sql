@@ -1,0 +1,1 @@
+select '{{ run_date() }}' as overridden_run_date

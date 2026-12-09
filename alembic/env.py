@@ -21,8 +21,8 @@ from sqlalchemy import create_engine, pool
 
 from alembic import context
 
-from app.database import schemas
-from app.database.connection import url_object
+from app.core.database import schemas
+from app.core.database.connection import url_object
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

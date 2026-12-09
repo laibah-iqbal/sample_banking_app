@@ -1,0 +1,1 @@
+select '2026-11-26' as overridden_run_date

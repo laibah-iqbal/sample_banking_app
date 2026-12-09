@@ -1,0 +1,1 @@
+{% for t in ['transactions','accounts','users','account_holders','ledger_entries','user_accountactivity'] %}select '{{ t }}' as t, count(*) as n from {{ ref(t) }}{% if not loop.last %} union all {% endif %}{% endfor %}

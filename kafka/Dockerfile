@@ -23,9 +23,9 @@ RUN pip install --no-cache-dir -r requirements.txt -r ml-requirements.txt
 # consumers.py reaches into all three: ml.train_fraud_model for featurize(),
 # app.database.connection for the engine, and app.routers.transactions for the
 # shared Redis client and idempotency manager.
-COPY app ./app
+COPY app/core ./app/core
 COPY ml ./ml
-COPY kafka ./kafka
+COPY kafka/consumers.py ./kafka/consumers.py
 
 # PYTHONPATH is load-bearing rather than cosmetic. `python kafka/consumers.py`
 # puts /code/kafka on sys.path — not /code — so `from ml.train_fraud_model

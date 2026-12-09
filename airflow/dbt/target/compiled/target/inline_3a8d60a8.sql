@@ -1,0 +1,1 @@
+select count(*) as n from "warehouse"."main_silver"."account_holders"
